@@ -1,0 +1,82 @@
+name: KeyValues rename validation
+on:
+  push:
+    branches: [test/keyvalues-rename-build]
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Win32 Release - ${{ matrix.mode }}
+    if: github.repository == 'ShaunRoselt/reactivedrop_public_src'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [v143, v145-compat]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: f7cd9dd7c610015c8393827c616453e4c4a177ef
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+      - name: Check out the unmodified rename commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'f7cd9dd7c610015c8393827c616453e4c4a177ef') { throw 'Unexpected commit' }
+          if (!(Test-Path src/public/keyvaluescompiler.cpp) -or (Test-Path src/public/kevvaluescompiler.cpp)) { throw 'Unexpected source filename' }
+      - name: Compile the renamed source separately with MSVC
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $envScript = Join-Path $vs 'VC\Auxiliary\Build\vcvars32.bat'
+          $cmd = "call `"$envScript`" && cl /nologo /c /std:c++20 /EHsc /GR /DWIN32 /D_WINDOWS /DNDEBUG /DCOMPILER_MSVC /DCOMPILER_MSVC32 /Isrc/public /Isrc/public/tier0 /Isrc/public/tier1 /Isrc/common src/public/keyvaluescompiler.cpp /Fokeyvaluescompiler.obj"
+          cmd.exe /d /c $cmd
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path keyvaluescompiler.obj)) { throw 'MSVC translation unit compile failed' }
+      - name: Apply temporary compiler compatibility adjustment
+        if: matrix.mode == 'v145-compat'
+        shell: pwsh
+        run: |
+          $path = Join-Path $PWD 'src/game/shared/swarm/rd_inventory_shared.cpp'
+          $source = [IO.File]::ReadAllText($path, [Text.Encoding]::Latin1)
+          $end = $source.IndexOf('} s_RD_Inventory_Manager;')
+          if ($end -lt 0) { throw 'Inventory singleton definition not found' }
+          $body = $source.Substring(0, $end)
+          if ([regex]::Matches($body, 's_RD_Inventory_Manager\.').Count -ne 11) {
+            throw 'Unexpected number of inventory calls'
+          }
+          $body = $body.Replace('s_RD_Inventory_Manager.', 'this->')
+          [IO.File]::WriteAllText($path, $body + $source.Substring($end), [Text.Encoding]::Latin1)
+          git diff --stat
+      - name: Build all three DLLs
+        shell: pwsh
+        env:
+          BUILD_MODE: ${{ matrix.mode }}
+        run: |
+          $toolset = if ($env:BUILD_MODE -eq 'v143') { @('/p:PlatformToolset=v143') } else { @() }
+          $projects = @{
+            'server' = 'swarm_sdk_server.vcxproj'
+            'client' = 'swarm_sdk_client.vcxproj'
+            'missionchooser' = 'swarm_sdk_missionchooser.vcxproj'
+          }
+          foreach ($component in ('server', 'client', 'missionchooser')) {
+            Push-Location "src/game/$component"
+            try {
+              & MSBuild.exe $projects[$component] /p:Configuration=Release /p:Platform=Win32 @toolset
+              if ($LASTEXITCODE -ne 0) { throw "$component build failed" }
+            } finally {
+              Pop-Location
+            }
+            if (!(Test-Path "reactivedrop/bin/$component.dll")) { throw "$component.dll missing" }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Win32-Release-${{ matrix.mode }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            reactivedrop/bin/server.dll
+            reactivedrop/bin/client.dll
+            reactivedrop/bin/missionchooser.dll
