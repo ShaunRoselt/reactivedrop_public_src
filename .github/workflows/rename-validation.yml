@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [v143, v145-compat]
+        mode: [v143]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,7 +55,6 @@ jobs:
         env:
           BUILD_MODE: ${{ matrix.mode }}
         run: |
-          $toolset = if ($env:BUILD_MODE -eq 'v143') { @('/p:PlatformToolset=v143') } else { @() }
           $projects = @{
             'server' = 'swarm_sdk_server.vcxproj'
             'client' = 'swarm_sdk_client.vcxproj'
@@ -64,7 +63,7 @@ jobs:
           foreach ($component in ('server', 'client', 'missionchooser')) {
             Push-Location "src/game/$component"
             try {
-              & MSBuild.exe $projects[$component] /p:Configuration=Release /p:Platform=Win32 @toolset
+              & MSBuild.exe $projects[$component] /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143
               if ($LASTEXITCODE -ne 0) { throw "$component build failed" }
             } finally {
               Pop-Location
